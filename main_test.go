@@ -356,6 +356,9 @@ func TestNotesPersist(t *testing.T) {
 	if b.tabs[0].title != "Untitled 1" {
 		t.Fatalf("title %q", b.tabs[0].title)
 	}
+	if !b.tabs[0].unsaved() {
+		t.Fatal("restored note with text reported saved")
+	}
 }
 
 func TestNoteWithTextIsUnsaved(t *testing.T) {

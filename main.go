@@ -51,8 +51,12 @@ var defaultSettings = settings{Size: 16, Theme: "Default", Wrap: true}
 // tab is one open file: its buffer and editor state live across frames.
 // A note has no real path: its text lives in a scratch file until saved.
 type tab struct {
-	buf     *editor.Buffer
-	state   *editor.State
+	buf   *editor.Buffer
+	state *editor.State
+	// watch and cancel follow the file on disk; external says it changed
+	// there while the tab had unsaved edits.
+	watch   *mygo.FileWatcher
+	cancel  context.CancelFunc
 	path    string
 	scratch string
 	title   string
@@ -61,10 +65,6 @@ type tab struct {
 	hash uint32
 	// readOnly is the tab's mode, kept while the buffer is unloaded.
 	readOnly bool
-	// watch and cancel follow the file on disk; external says it changed
-	// there while the tab had unsaved edits.
-	watch    *mygo.FileWatcher
-	cancel   context.CancelFunc
 	external bool
 }
 
@@ -1102,7 +1102,7 @@ func (a *app) tab(c *ui.Context, tabs ui.TabsParts, i int, tb *tab) {
 		}
 	})
 	tab.Children(func() {
-		if tb.state != nil && tb.state.Buffer.Modified() {
+		if tb.unsaved() {
 			ui.Text(c, "\u2022").TextColor(t.Danger)
 		}
 		ui.Text(c, tb.name()).SingleLine()
@@ -1115,8 +1115,7 @@ func (a *app) tab(c *ui.Context, tabs ui.TabsParts, i int, tb *tab) {
 func (a *app) externalBar(c *ui.Context) {
 	t := c.Theme()
 	tb := a.tabs[a.active]
-	ui.Row(c).Gap(12).Padding(6, 12).AlignItems(ui.Center).
-		Background(t.Warning.Alpha(0.12)).Children(func() {
+	ui.Row(c).Gap(12).Padding(6, 12).AlignItems(ui.Center).Background(t.Warning.Alpha(0.12)).Children(func() {
 		ui.Text(c, tb.name()+" changed on disk").FontSize(12)
 		ui.Box(c).Grow(1)
 		ui.Button(c, "Reload").OnClick(func() { a.reload(tb) })
@@ -1198,9 +1197,7 @@ func (a *app) syncTitle() {
 		if tb.state != nil && !tb.state.ReadOnly {
 			title += " (write)"
 		}
-		if tb.state != nil {
-			edited = tb.state.Buffer.Modified()
-		}
+		edited = tb.unsaved()
 	}
 	a.win.SetTitle(title)
 	a.win.SetDocumentEdited(edited)
