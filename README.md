@@ -11,6 +11,9 @@ restarts, so it doubles as a scratchpad.
   command line. Opening a file that is already open focuses its tab.
 - **Read-only by default** — every file opens view-only, with selection and copy.
   Edit mode is per tab (`File > Edit Mode`).
+- **Markdown as it reads** — `.md`, `.markdown` and `.mdown` files show rendered
+  while read-only, with clickable links, images and highlighted code; edit mode
+  shows the raw source.
 - **Syntax highlighting** — around 40 languages, detected from the file name, with
   twelve themes (Default, One Dark, One Light, GitHub Dark/Light, Dracula, Nord,
   Gruvbox Dark, Tokyo Night, Solarized Light/Dark, Monokai).

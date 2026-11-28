@@ -25,6 +25,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
+	"github.com/egoist/mygo/ui/markdown"
 )
 
 const (
@@ -51,15 +52,23 @@ var defaultSettings = settings{Size: 16, Theme: "Default", Wrap: true}
 // tab is one open file: its buffer and editor state live across frames.
 // A note has no real path: its text lives in a scratch file until saved.
 type tab struct {
-	buf   *editor.Buffer
-	state *editor.State
+	mdScroll ui.ScrollState
+	buf      *editor.Buffer
+	state    *editor.State
 	// watch and cancel follow the file on disk; external says it changed
 	// there while the tab had unsaved edits.
-	watch   *mygo.FileWatcher
-	cancel  context.CancelFunc
+	watch  *mygo.FileWatcher
+	cancel context.CancelFunc
+	mdBuf  *editor.Buffer
+	// md is how a read-only Markdown file reads, with its own place.
+	md      markdown.Options
 	path    string
 	scratch string
 	title   string
+	// mdSrc is the buffer's text for the Markdown view, copied only when
+	// the buffer or its version changed.
+	mdSrc     string
+	mdVersion uint64
 	// hash is the file's content when it was loaded or saved, to notice
 	// changes made by other programs.
 	hash uint32
@@ -89,6 +98,18 @@ func (t *tab) unsaved() bool {
 		return false
 	}
 	return t.state.Buffer.Modified() || (t.scratch != "" && t.buf.Len() > 0)
+}
+
+// markdownText returns the text the Markdown view shows, copied only when
+// the buffer changed since the last frame.
+func (t *tab) markdownText() string {
+	if t.buf == nil {
+		return ""
+	}
+	if v := t.buf.Version(); t.buf != t.mdBuf || v != t.mdVersion {
+		t.mdBuf, t.mdVersion, t.mdSrc = t.buf, v, t.buf.String()
+	}
+	return t.mdSrc
 }
 
 // name is what the tab and the window title call the tab.
@@ -407,6 +428,15 @@ func readTextFile(path string) (string, uint32, error) {
 	// live until then: sharing the read bytes avoids a second full copy of
 	// a large file, which would double the peak at open.
 	return unsafe.String(unsafe.SliceData(data), len(data)), hashBytes(data), nil
+}
+
+// isMarkdown reports whether path names a file rot shows as Markdown.
+func isMarkdown(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".md", ".markdown", ".mdown":
+		return true
+	}
+	return false
 }
 
 // newTab builds a read-only editor tab for the given text.
@@ -1110,6 +1140,21 @@ func (a *app) tab(c *ui.Context, tabs ui.TabsParts, i int, tb *tab) {
 	})
 }
 
+// markdownView shows a read-only Markdown file as it reads, styled by the
+// window theme and the editing settings.
+func (a *app) markdownView(c *ui.Context, t *tab) {
+	th := markdown.DefaultTheme(c.Theme())
+	th.FontSize = a.settings.Size
+	th.CodeFont = a.settings.Font
+	th.CodeColors = a.editorTheme(c.Theme())
+	t.md.Theme = th
+	t.md.WrapCode = a.settings.Wrap
+	t.md.LoadImage = markdown.FileImages(filepath.Dir(t.path))
+	ui.Scroll(c).TrackScroll(&t.mdScroll).Grow(1).MinHeight(0).Padding(16, 24).Children(func() {
+		markdown.View(c, t.markdownText(), &t.md)
+	})
+}
+
 // externalBar offers to reload a file that changed on disk while the tab
 // had unsaved edits.
 func (a *app) externalBar(c *ui.Context) {
@@ -1159,14 +1204,19 @@ func (a *app) view(c *ui.Context) {
 			})
 			a.ensureLoaded(a.tabs[a.active])
 			a.syncTitle()
-			if a.tabs[a.active].external {
+			tb := a.tabs[a.active]
+			if tb.external {
 				a.externalBar(c)
 			}
-			st := a.tabs[a.active].state
+			st := tb.state
 			st.Font = ui.Font{Family: a.settings.Font, Size: a.settings.Size}
 			st.SoftWrap = a.settings.Wrap
 			st.Theme = a.editorTheme(t)
-			editor.View(c, st).Grow(1).FillWidth().AutoFocus()
+			if st.ReadOnly && isMarkdown(tb.path) {
+				a.markdownView(c, tb)
+			} else {
+				editor.View(c, st).Grow(1).FillWidth().AutoFocus()
+			}
 		} else {
 			a.syncTitle()
 			ui.Box(c).Grow(1).Center().Children(func() {

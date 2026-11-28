@@ -482,6 +482,33 @@ func TestUnsavedTabNotUnloaded(t *testing.T) {
 	}
 }
 
+func TestIsMarkdown(t *testing.T) {
+	for _, path := range []string{"README.md", "guide.markdown", "notes.MDOWN"} {
+		if !isMarkdown(path) {
+			t.Errorf("%s not recognized as Markdown", path)
+		}
+	}
+	for _, path := range []string{"main.go", "notes.txt", "md"} {
+		if isMarkdown(path) {
+			t.Errorf("%s recognized as Markdown", path)
+		}
+	}
+}
+
+func TestMarkdownRendersOnlyInReadOnly(t *testing.T) {
+	a := &app{dataDirOverride: t.TempDir()}
+	a.openPaths([]string{writeFile(t, "doc.md", "# Rendered heading\n\nBody text.\n")})
+	tt := ui.NewTester(a.view, 800, 600)
+	if !tt.HasText("Rendered heading") {
+		t.Fatal("Markdown not rendered in read-only mode")
+	}
+	a.toggleEditMode()
+	tt.Frame()
+	if tt.HasText("Rendered heading") {
+		t.Fatal("Markdown still rendered in edit mode")
+	}
+}
+
 func TestLanguageFor(t *testing.T) {
 	if editor.LanguageFor("main.go") == nil {
 		t.Fatal("no language for .go")
