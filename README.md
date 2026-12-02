@@ -1,6 +1,7 @@
 # rot
 
-A small text viewer for Linux, built with [MyGo](https://mygo.run). It opens files
+A small text viewer for Linux, built with Qt 6 through
+[MiQT](https://github.com/mappu/miqt). It opens files
 read-only by default, with syntax highlighting, and lets you flip a single tab into
 edit mode when you actually need to change something. Untitled notes persist across
 restarts, so it doubles as a scratchpad.
@@ -18,7 +19,7 @@ restarts, so it doubles as a scratchpad.
   twelve themes (Default, One Dark, One Light, GitHub Dark/Light, Dracula, Nord,
   Gruvbox Dark, Tokyo Night, Solarized Light/Dark, Monokai).
 - **Monospaced typography** — pick any monospaced family installed on the system and
-  a size from 12 to 28.
+  a size from 10 to 20, from `View > Settings…`.
 - **Word wrap** — wrapped to the window width, on by default.
 - **Notes that survive restarts** — `File > New` opens an untitled note that is kept
   in the app data directory until you save it somewhere or discard it.
@@ -34,7 +35,7 @@ restarts, so it doubles as a scratchpad.
   permissions. If another program changed the file meanwhile, rot asks before
   overwriting it (the file's checksum is compared, not its timestamp).
 - **Watches open files** — a file changed elsewhere reloads in its tab when the tab has
-  nothing unsaved; otherwise a bar offers to reload.
+  nothing unsaved; a tab being edited shows what changed and asks Reload or Keep editing.
 - **Frugal with large files** — an inactive tab larger than 8 MB gives its buffer back
   and is read again when you return to it.
 
@@ -47,12 +48,12 @@ restarts, so it doubles as a scratchpad.
 | `Ctrl+S` | Save (a note asks where) |
 | `Ctrl+W` | Close tab |
 | `Ctrl+E` | Toggle edit mode for the active tab |
-| `Ctrl+Left`, `Ctrl+PageUp` | Previous tab |
-| `Ctrl+Right`, `Ctrl+PageDown` | Next tab |
+| `Ctrl+Left`, `Ctrl+PgUp` | Previous tab |
+| `Ctrl+Right`, `Ctrl+PgDown` | Next tab |
 | `Ctrl+,` | Settings |
 
-The mouse wheel over the tab strip pans it sideways; clicking a tab switches to it.
-`Ctrl+Tab` is left alone because desktops (KDE) use it to switch windows.
+The mouse wheel over the tab strip steps to the next or previous tab; clicking a tab
+switches to it. `Ctrl+Tab` is left alone because desktops (KDE) use it to switch windows.
 
 ## Where data lives
 
@@ -63,23 +64,23 @@ Everything is under `~/.config/rot/` on Linux:
 | `settings.json` | font family, font size, theme, word wrap |
 | `session.json` | open tabs and the active tab |
 | `notes/` | scratch files for untitled notes |
-| `recent-documents.json` | the file manager's recent list (written by MyGo) |
+| `recent-documents.json` | the file manager's recent list |
 
 Session and settings are written atomically (temp file then rename).
 
 ## Build and run
 
-Requirements: Go 1.27, and GTK 3 at runtime on Linux (MyGo draws with OpenGL but uses
-GTK for the window, menus and dialogs).
+Requirements: Go 1.27, Qt 6 (6.12 verified) with its development headers, and a C
+compiler (MiQT is a cgo binding).
 
 ```sh
-go tool mygo dev      # run with live reload
-go tool mygo build    # package into dist/linux-amd64 (tar.gz, .deb, .rpm, PKGBUILD)
+CGO_ENABLED=1 go build -ldflags "-s -w" -o ~/.bin/rot .
+go test ./...
 ```
 
-`mygo.json` is the app manifest: name, identifier, version, icon and the text
-extensions rot claims in the file manager. `icon.png` in the repository root is the
-app icon.
+`icon.png` in the repository root is the app icon, compiled in. Packaging (desktop
+entry, `.deb`, tarball) is not part of this program: build the binary and put it on
+`PATH`.
 
 ## Not included
 

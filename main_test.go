@@ -7,9 +7,30 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/editor"
+	qt "github.com/mappu/miqt/qt6"
 )
+
+// TestMain starts one Qt application for the whole package: widgets need it,
+// and the offscreen platform keeps the tests headless.
+func TestMain(m *testing.M) {
+	os.Setenv("QT_QPA_PLATFORM", "offscreen")
+	qt.NewQApplication([]string{"rot-test"})
+	os.Exit(m.Run())
+}
+
+// newApp returns an app whose window is built but never shown.
+func newApp(t *testing.T, dir string) *app {
+	t.Helper()
+	a := &app{dataDirOverride: dir}
+	a.loadSettings()
+	a.initWindow()
+	return a
+}
+
+func newTestApp(t *testing.T) *app {
+	t.Helper()
+	return newApp(t, t.TempDir())
+}
 
 func writeFile(t *testing.T, name, content string) string {
 	t.Helper()
@@ -38,7 +59,7 @@ func TestReadTextFile(t *testing.T) {
 }
 
 func TestOpenPathsDedup(t *testing.T) {
-	a := &app{dataDirOverride: t.TempDir()}
+	a := newTestApp(t)
 	p1 := writeFile(t, "one.txt", "one")
 	p2 := writeFile(t, "two.txt", "two")
 
@@ -57,7 +78,7 @@ func TestOpenPathsDedup(t *testing.T) {
 }
 
 func TestCloseTabSelectsNeighbor(t *testing.T) {
-	a := &app{dataDirOverride: t.TempDir()}
+	a := newTestApp(t)
 	paths := []string{
 		writeFile(t, "a.txt", "a"),
 		writeFile(t, "b.txt", "b"),
@@ -83,17 +104,18 @@ func TestCloseTabSelectsNeighbor(t *testing.T) {
 
 func TestSaveTabWritesAndClearsDirty(t *testing.T) {
 	path := writeFile(t, "s.txt", "before")
-	a := &app{dataDirOverride: t.TempDir()}
+	a := newTestApp(t)
 	a.openPaths([]string{path})
 	tb := a.tabs[0]
-	tb.buf.Edit(editor.Edit{Start: 0, End: 0, Text: "after "})
-	if !tb.buf.Modified() {
-		t.Fatal("buffer not dirty after edit")
+	tb.edit.SelectAll()
+	tb.edit.InsertPlainText("after ")
+	if !tb.edit.Document().IsModified() {
+		t.Fatal("document not dirty after edit")
 	}
 	if err := a.saveTab(tb); err != nil {
 		t.Fatal(err)
 	}
-	if tb.buf.Modified() {
+	if tb.edit.Document().IsModified() {
 		t.Fatal("still dirty after save")
 	}
 	got, err := os.ReadFile(path)
@@ -106,13 +128,11 @@ func TestSaveTabWritesAndClearsDirty(t *testing.T) {
 }
 
 func TestSessionPruneAndRestore(t *testing.T) {
-	a := &app{}
 	dir := t.TempDir()
 	p1 := writeFile(t, "keep.txt", "keep")
 	missing := filepath.Join(dir, "gone.txt")
 	p3 := writeFile(t, "bad.txt", string([]byte{0xff}))
 
-	a.dataDirOverride = dir
 	sess, err := json.Marshal(sessionData{Tabs: []sessionTab{{Path: p1}, {Path: missing}, {Path: p3}}, Active: 2})
 	if err != nil {
 		t.Fatal(err)
@@ -120,6 +140,7 @@ func TestSessionPruneAndRestore(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, sessionFile), sess, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	a := newApp(t, dir)
 	a.loadSession()
 
 	if len(a.tabs) != 1 || a.tabs[0].path != p1 {
@@ -143,10 +164,11 @@ func TestSaveTabKeepsModeAndHash(t *testing.T) {
 	if err := os.Chmod(path, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	a := &app{dataDirOverride: t.TempDir()}
+	a := newTestApp(t)
 	a.openPaths([]string{path})
 	tb := a.tabs[0]
-	tb.buf.Edit(editor.Edit{Start: 0, End: 0, Text: "after "})
+	tb.edit.SelectAll()
+	tb.edit.InsertPlainText("after ")
 	if err := a.saveTab(tb); err != nil {
 		t.Fatal(err)
 	}
@@ -170,9 +192,34 @@ func TestSaveTabKeepsModeAndHash(t *testing.T) {
 	}
 }
 
+func TestSaveAddsFinalNewline(t *testing.T) {
+	path := writeFile(t, "n.txt", "one")
+	a := newTestApp(t)
+	a.openPaths([]string{path})
+	tb := a.tabs[0]
+	tb.edit.SelectAll()
+	tb.edit.InsertPlainText("two")
+	if err := a.saveTab(tb); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "two\n" {
+		t.Fatalf("saved %q, want %q", got, "two\n")
+	}
+	if tb.hash != hashBytes(got) {
+		t.Fatal("hash does not match the written file")
+	}
+	if changedOnDisk(tb) {
+		t.Fatal("tab reports a change right after saving")
+	}
+}
+
 func TestChangedOnDisk(t *testing.T) {
 	path := writeFile(t, "c.txt", "one")
-	a := &app{dataDirOverride: t.TempDir()}
+	a := newTestApp(t)
 	a.openPaths([]string{path})
 	tb := a.tabs[0]
 	if changedOnDisk(tb) {
@@ -187,9 +234,8 @@ func TestChangedOnDisk(t *testing.T) {
 }
 
 func TestSessionAtomicWrite(t *testing.T) {
-	a := &app{}
 	dir := t.TempDir()
-	a.dataDirOverride = dir
+	a := newApp(t, dir)
 	p := writeFile(t, "x.txt", "x")
 	a.openPaths([]string{p})
 
@@ -207,51 +253,48 @@ func TestSessionAtomicWrite(t *testing.T) {
 }
 
 func TestTabBarView(t *testing.T) {
-	a := &app{}
-	a.dataDirOverride = t.TempDir()
+	a := newTestApp(t)
 	a.openPaths([]string{
 		writeFile(t, "a.go", "package main"),
 		writeFile(t, "b.txt", "plain"),
 	})
-	tt := ui.NewTester(a.view, 800, 600)
-	// The view must show one tab label per open file.
-	if texts := tt.Texts(); len(texts) < 2 {
-		t.Fatalf("expected 2 tab labels, got %d texts: %v", len(texts), texts)
+	// The strip must hold one tab per open file.
+	if got := a.tabsUI.Count(); got != 2 {
+		t.Fatalf("tabs in strip=%d, want 2", got)
 	}
-	if !tt.HasText("a.go") || !tt.HasText("b.txt") {
-		t.Fatal("tab labels missing from view")
+	if got := a.tabsUI.TabText(0); got != "a.go" {
+		t.Fatalf("tab 0 text=%q", got)
+	}
+	if got := a.tabsUI.TabText(1); got != "b.txt" {
+		t.Fatalf("tab 1 text=%q", got)
 	}
 
 	// A dirty tab shows the marker.
-	a.tabs[1].buf.Edit(editor.Edit{Start: 0, End: 0, Text: "edit "})
-	tt.Frame()
-	if !tt.HasText("\u2022") {
-		t.Fatal("dirty marker missing")
+	a.tabs[1].edit.InsertPlainText("edit ")
+	if got := a.tabsUI.TabText(1); !strings.HasPrefix(got, "\u2022 ") {
+		t.Fatalf("dirty marker missing: %q", got)
 	}
 
 	// Ctrl+PageDown cycles tabs; closing goes through the dirty confirm,
-	// which needs a real backend dialog, so mark the tab saved first and
-	// close through the same requestClose path.
-	tt.Key(ui.Ctrl, ui.KeyPageDown)
+	// so mark the tab saved first and close through requestClose.
+	a.switchTab(1)
 	if a.active != 0 {
-		t.Fatalf("Ctrl+PageDown did not wrap to tab 0: active=%d", a.active)
+		t.Fatalf("switchTab did not wrap to tab 0: active=%d", a.active)
 	}
-	a.tabs[1].buf.MarkSaved()
+	a.tabs[1].edit.Document().SetModifiedWithBool(false)
 	a.requestClose(1)
 	a.requestClose(0)
 	if len(a.tabs) != 0 {
 		t.Fatalf("tabs left open: %d", len(a.tabs))
 	}
-	tt.Frame()
-	if !tt.HasText("Open a file to start") {
-		t.Fatal("empty state not shown after closing all tabs")
+	if got := a.stack.CurrentIndex(); got != 1 {
+		t.Fatalf("empty state not shown after closing all tabs: page=%d", got)
 	}
 }
 
 func TestSettingsRoundTrip(t *testing.T) {
 	dir := t.TempDir()
-	a := &app{dataDirOverride: dir}
-	a.loadSettings()
+	a := newApp(t, dir)
 	if a.settings != defaultSettings {
 		t.Fatalf("defaults: %+v", a.settings)
 	}
@@ -259,8 +302,7 @@ func TestSettingsRoundTrip(t *testing.T) {
 	a.settings = settings{Font: "Fira Code", Size: 16, Theme: "Monokai", Wrap: true}
 	a.saveSettings()
 
-	b := &app{dataDirOverride: dir}
-	b.loadSettings()
+	b := newApp(t, dir)
 	if b.settings != a.settings {
 		t.Fatalf("loaded %+v, want %+v", b.settings, a.settings)
 	}
@@ -273,8 +315,7 @@ func TestSettingsKeepWrapDefault(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, settingsFile), old, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	a := &app{dataDirOverride: dir}
-	a.loadSettings()
+	a := newApp(t, dir)
 	if !a.settings.Wrap {
 		t.Fatal("wrap default lost")
 	}
@@ -285,72 +326,109 @@ func TestSettingsKeepWrapDefault(t *testing.T) {
 	// Turning it off persists.
 	a.settings.Wrap = false
 	a.saveSettings()
-	b := &app{dataDirOverride: dir}
-	b.loadSettings()
+	b := newApp(t, dir)
 	if b.settings.Wrap {
 		t.Fatal("wrap on after saving it off")
 	}
 }
 
-func TestSettingsModal(t *testing.T) {
-	a := &app{dataDirOverride: t.TempDir()}
-	a.settingsOpen = true
-	tt := ui.NewTester(a.view, 800, 600)
-	for _, want := range []string{"Settings", "Font", "Font Size", "Theme"} {
-		if !tt.HasText(want) {
-			t.Fatalf("settings modal missing %q", want)
-		}
+func TestApplyThemeRecolorsTabs(t *testing.T) {
+	a := newTestApp(t)
+	a.openPaths([]string{writeFile(t, "t.go", "package main")})
+	a.settings.Theme = "Monokai"
+	a.applyTheme()
+	want := palettes["Monokai"]
+	if a.pal.background != want.background || a.pal.text != want.text {
+		t.Fatalf("palette=%+v, want the Monokai one", a.pal)
+	}
+	got := a.tabs[0].edit.Palette().Color(qt.QPalette__Active, qt.QPalette__Base)
+	if got.Name() != want.background {
+		t.Fatalf("editor background=%q, want %q", got.Name(), want.background)
+	}
+	got = a.tabs[0].edit.Viewport().Palette().Color(qt.QPalette__Active, qt.QPalette__Text)
+	if got.Name() != want.text {
+		t.Fatalf("viewport text color=%q, want %q", got.Name(), want.text)
 	}
 }
 
-func TestWheelPansTabs(t *testing.T) {
-	a := &app{dataDirOverride: t.TempDir()}
+func TestMarkdownFollowsSettings(t *testing.T) {
+	a := newTestApp(t)
+	a.openPaths([]string{writeFile(t, "n.md", "# Title\n\nbody\n")})
+	page := a.tabs[0].md
+	if page == nil {
+		t.Fatal("no rendered page")
+	}
+
+	a.settings.Theme = "Dracula"
+	a.settings.Size = 20
+	a.applyTheme()
+	a.applyStyle()
+	want := palettes["Dracula"]
+	if !strings.Contains(page.StyleSheet(), want.background) || !strings.Contains(page.StyleSheet(), want.text) {
+		t.Fatalf("page stylesheet does not carry the palette: %q", page.StyleSheet())
+	}
+	if got := page.Document().DefaultFont().PointSizeF(); got != 20 {
+		t.Fatalf("page font size=%v, want 20", got)
+	}
+	if txt := page.ToPlainText(); txt == "" {
+		t.Fatal("page lost its text after restyling")
+	}
+}
+
+func TestSettingsDialogBuilds(t *testing.T) {
+	a := newTestApp(t)
+	// Values a hand-edited settings file can hold: a family and a theme that
+	// are not installed, and a size that is not offered.
+	a.settings = settings{Font: "No Such Family", Size: 17, Theme: "No Such Theme"}
+	dlg := a.buildSettingsDialog()
+	dlg.Reject()
+}
+
+func TestWheelSwitchesTabs(t *testing.T) {
+	a := newTestApp(t)
 	a.openPaths([]string{
 		writeFile(t, "a.txt", "a"),
 		writeFile(t, "b.txt", "b"),
 		writeFile(t, "c.txt", "c"),
 	})
-	a.active = 1
-
-	if !a.wheelTabs(ui.InputEvent{Kind: ui.InputScroll, DY: 40}) {
-		t.Fatal("wheel down not taken")
+	// The last opened tab is the active one: 2 of 3.
+	if a.active != 2 {
+		t.Fatalf("active=%d, want 2", a.active)
 	}
-	if a.tabScroll.X != 40 {
-		t.Fatalf("X=%v, want 40", a.tabScroll.X)
+	roll := func(dy int) {
+		pos := qt.NewQPointF3(10, 10)
+		ev := qt.NewQWheelEvent(pos, pos, *qt.NewQPoint(), *qt.NewQPoint2(0, dy), qt.NoButton, qt.NoModifier, qt.ScrollUpdate, false)
+		qt.QCoreApplication_SendEvent(a.tabsUI.TabBar().QObject, ev.QEvent)
 	}
-	if a.active != 1 {
-		t.Fatalf("wheel changed the tab: active=%d", a.active)
+	roll(-120)
+	if a.active != 0 {
+		t.Fatalf("wheel down: active=%d, want 0 (wraps)", a.active)
 	}
-	if !a.wheelTabs(ui.InputEvent{Kind: ui.InputScroll, DY: -15, Precise: true}) {
-		t.Fatal("touchpad scroll not taken")
-	}
-	if a.tabScroll.X != 25 {
-		t.Fatalf("X=%v, want 25", a.tabScroll.X)
-	}
-	if a.wheelTabs(ui.InputEvent{Kind: ui.InputScroll}) {
-		t.Fatal("wheel with no delta taken")
+	roll(120)
+	if a.active != 2 {
+		t.Fatalf("wheel up: active=%d, want 2 (wraps)", a.active)
 	}
 }
 
 func TestNotesPersist(t *testing.T) {
 	dir := t.TempDir()
-	a := &app{dataDirOverride: dir}
+	a := newApp(t, dir)
 	a.newNote()
 	if a.tabs[0].scratch == "" {
 		t.Fatal("note has no scratch file")
 	}
-	if a.tabs[0].state.ReadOnly {
+	if a.tabs[0].readOnly {
 		t.Fatal("new note is read-only")
 	}
-	a.tabs[0].buf.Edit(editor.Edit{Start: 0, End: 0, Text: "remember this"})
+	a.tabs[0].edit.InsertPlainText("remember this")
 	a.saveSession()
 
-	b := &app{dataDirOverride: dir}
+	b := newApp(t, dir)
 	b.loadSession()
 	if len(b.tabs) != 1 {
 		t.Fatalf("tabs=%d", len(b.tabs))
 	}
-	if got := b.tabs[0].buf.String(); got != "remember this" {
+	if got := b.tabs[0].edit.ToPlainText(); got != "remember this" {
 		t.Fatalf("note text %q", got)
 	}
 	if b.tabs[0].title != "Untitled 1" {
@@ -362,23 +440,23 @@ func TestNotesPersist(t *testing.T) {
 }
 
 func TestNoteWithTextIsUnsaved(t *testing.T) {
-	a := &app{dataDirOverride: t.TempDir()}
+	a := newTestApp(t)
 	a.newNote()
 	if a.tabs[0].unsaved() {
 		t.Fatal("empty note reported unsaved")
 	}
-	a.tabs[0].buf.Edit(editor.Edit{Start: 0, End: 0, Text: "hi"})
+	a.tabs[0].edit.InsertPlainText("hi")
 	if !a.tabs[0].unsaved() {
 		t.Fatal("note with text reported saved")
 	}
-	a.tabs[0].buf.MarkSaved()
+	a.tabs[0].edit.Document().SetModifiedWithBool(false)
 	if !a.tabs[0].unsaved() {
-		t.Fatal("note with text reported saved after MarkSaved")
+		t.Fatal("note with text reported saved after a mark-saved")
 	}
 }
 
 func TestCloseNoteRemovesScratch(t *testing.T) {
-	a := &app{dataDirOverride: t.TempDir()}
+	a := newTestApp(t)
 	a.newNote()
 	scratch := a.tabs[0].scratch
 	a.closeTab(0)
@@ -393,7 +471,7 @@ func TestSessionStringTabsMigrate(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, sessionFile), []byte(`{"tabs":["`+p+`"],"active":0}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	a := &app{dataDirOverride: dir}
+	a := newApp(t, dir)
 	a.loadSession()
 	if len(a.tabs) != 1 || a.tabs[0].path != p {
 		t.Fatalf("tabs=%v", a.tabs)
@@ -413,26 +491,31 @@ func TestArgPaths(t *testing.T) {
 }
 
 func TestArrowKeysSwitchTabs(t *testing.T) {
-	a := &app{dataDirOverride: t.TempDir()}
-	a.openPaths([]string{writeFile(t, "a.txt", "a"), writeFile(t, "b.txt", "b")})
-	a.active = 0
-	tt := ui.NewTester(a.view, 400, 300)
-	tt.Key(ui.Ctrl, ui.KeyRight)
-	if a.active != 1 {
-		t.Fatalf("Ctrl+Right: active=%d, want 1", a.active)
+	a := newTestApp(t)
+	a.openPaths([]string{
+		writeFile(t, "a.txt", "a"),
+		writeFile(t, "b.txt", "b"),
+		writeFile(t, "c.txt", "c"),
+	})
+	// A shortcut matches only in an active window with a focused widget.
+	a.win.Show()
+	qt.QCoreApplication_ProcessEvents()
+	qt.QApplication_SetActiveWindow(a.win.QWidget)
+	a.tabs[0].edit.SetFocus()
+	qt.QCoreApplication_ProcessEvents()
+
+	press := func(key, want int) {
+		ev := qt.NewQKeyEvent(qt.QEvent__KeyPress, key, qt.ControlModifier)
+		qt.QCoreApplication_SendEvent(a.tabs[0].edit.QObject, ev.QEvent)
+		if a.active != want {
+			t.Fatalf("after key %d: active=%d, want %d", key, a.active, want)
+		}
 	}
-	tt.Key(ui.Ctrl, ui.KeyLeft)
-	if a.active != 0 {
-		t.Fatalf("Ctrl+Left: active=%d, want 0", a.active)
-	}
-	tt.Key(ui.Ctrl, ui.KeyPageDown)
-	if a.active != 1 {
-		t.Fatalf("Ctrl+PageDown: active=%d, want 1", a.active)
-	}
-	tt.Key(ui.Ctrl, ui.KeyPageUp)
-	if a.active != 0 {
-		t.Fatalf("Ctrl+PageUp: active=%d, want 0", a.active)
-	}
+	// The last opened tab is active; both key pairs wrap around.
+	press(int(qt.Key_Right), 0)
+	press(int(qt.Key_Left), 2)
+	press(int(qt.Key_PageDown), 0)
+	press(int(qt.Key_PageUp), 2)
 }
 
 func TestUnloadInactiveTabs(t *testing.T) {
@@ -440,26 +523,26 @@ func TestUnloadInactiveTabs(t *testing.T) {
 	unloadBytes = 4
 	defer func() { unloadBytes = old }()
 
-	a := &app{dataDirOverride: t.TempDir()}
+	a := newTestApp(t)
 	a.openPaths([]string{
 		writeFile(t, "a.txt", "aaaa"),
 		writeFile(t, "b.txt", "bbbb"),
 	})
-	if a.tabs[0].buf != nil {
+	if a.tabs[0].loaded {
 		t.Fatal("inactive large tab not unloaded")
 	}
-	if a.tabs[1].buf == nil {
+	if !a.tabs[1].loaded {
 		t.Fatal("active tab unloaded")
 	}
 
 	a.switchTab(-1)
-	if a.tabs[0].buf == nil {
+	if !a.tabs[0].loaded {
 		t.Fatal("tab not loaded when chosen")
 	}
-	if got := a.tabs[0].buf.String(); got != "aaaa" {
+	if got := a.tabs[0].edit.ToPlainText(); got != "aaaa" {
 		t.Fatalf("reloaded text %q", got)
 	}
-	if a.tabs[1].buf != nil {
+	if a.tabs[1].loaded {
 		t.Fatal("previously active tab not unloaded")
 	}
 }
@@ -469,15 +552,15 @@ func TestUnsavedTabNotUnloaded(t *testing.T) {
 	unloadBytes = 4
 	defer func() { unloadBytes = old }()
 
-	a := &app{dataDirOverride: t.TempDir()}
+	a := newTestApp(t)
 	a.openPaths([]string{
 		writeFile(t, "a.txt", "aaaa"),
 		writeFile(t, "b.txt", "bbbb"),
 	})
 	a.switchTab(-1) // loads tab 0
-	a.tabs[0].buf.Edit(editor.Edit{Start: 0, End: 0, Text: "edited "})
+	a.tabs[0].edit.InsertPlainText("edited ")
 	a.switchTab(1)
-	if a.tabs[0].buf == nil {
+	if !a.tabs[0].loaded {
 		t.Fatal("tab with unsaved edits unloaded")
 	}
 }
@@ -496,22 +579,50 @@ func TestIsMarkdown(t *testing.T) {
 }
 
 func TestMarkdownRendersOnlyInReadOnly(t *testing.T) {
-	a := &app{dataDirOverride: t.TempDir()}
+	a := newTestApp(t)
 	a.openPaths([]string{writeFile(t, "doc.md", "# Rendered heading\n\nBody text.\n")})
-	tt := ui.NewTester(a.view, 800, 600)
-	if !tt.HasText("Rendered heading") {
-		t.Fatal("Markdown not rendered in read-only mode")
+	tb := a.tabs[0]
+	if got := tb.page.CurrentIndex(); got != 1 {
+		t.Fatalf("read-only page = %d, want the rendered Markdown", got)
 	}
-	a.toggleEditMode()
-	tt.Frame()
-	if tt.HasText("Rendered heading") {
-		t.Fatal("Markdown still rendered in edit mode")
+	if got := tb.md.ToPlainText(); !strings.Contains(got, "Rendered heading") || !strings.Contains(got, "Body text.") {
+		t.Fatalf("not rendered: %q", got)
+	}
+
+	a.setEditMode(true)
+	if got := tb.page.CurrentIndex(); got != 0 {
+		t.Fatalf("edit page = %d, want the source", got)
+	}
+	a.setEditMode(false)
+	if got := tb.page.CurrentIndex(); got != 1 {
+		t.Fatalf("back to read-only page = %d", got)
 	}
 }
 
-func TestLanguageFor(t *testing.T) {
-	if editor.LanguageFor("main.go") == nil {
-		t.Fatal("no language for .go")
+func TestPlainFileKeepsSourcePage(t *testing.T) {
+	a := newTestApp(t)
+	a.openPaths([]string{writeFile(t, "note.txt", "plain")})
+	if got := a.tabs[0].page.CurrentIndex(); got != 0 {
+		t.Fatalf("page = %d, want the source", got)
 	}
-	_ = editor.LanguageFor("unknown.xyz") // nil is fine: plain text
+	if a.tabs[0].md != nil {
+		t.Fatal("browser built for a plain file")
+	}
+}
+
+func TestCloseButtonClosesTab(t *testing.T) {
+	a := newTestApp(t)
+	a.openPaths([]string{writeFile(t, "a.txt", "a"), writeFile(t, "b.txt", "b")})
+	btn := a.tabs[0].close
+	if btn == nil {
+		t.Fatal("tab has no close button")
+	}
+	pos := qt.NewQPointF3(float64(btn.Width()/2), float64(btn.Height()/2))
+	for _, typ := range []qt.QEvent__Type{qt.QEvent__MouseButtonPress, qt.QEvent__MouseButtonRelease} {
+		ev := qt.NewQMouseEvent(typ, pos, qt.LeftButton, qt.LeftButton, qt.NoModifier)
+		qt.QCoreApplication_SendEvent(btn.QObject, ev.QEvent)
+	}
+	if len(a.tabs) != 1 {
+		t.Fatalf("close button did not close the tab: tabs=%d", len(a.tabs))
+	}
 }
